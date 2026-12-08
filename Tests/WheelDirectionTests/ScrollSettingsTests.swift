@@ -1,10 +1,11 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import WheelDirection
 
-@Test(arguments: [false, true], [false, true])
-func reversesOnlyTheEnabledScrollType(mouse: Bool, trackpad: Bool) throws {
-    for (unit, shouldReverse) in [(CGScrollEventUnit.line, mouse), (.pixel, trackpad)] {
+@Test(arguments: [false, true])
+func reversesOnlyTheVerticalMouseWheelWhenEnabled(isEnabled: Bool) throws {
+    for (unit, shouldReverse) in [(CGScrollEventUnit.line, isEnabled), (.pixel, false)] {
         let event = try #require(CGEvent(
             scrollWheelEvent2Source: nil,
             units: unit,
@@ -21,7 +22,7 @@ func reversesOnlyTheEnabledScrollType(mouse: Bool, trackpad: Bool) throws {
         let horizontalPrecise = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
         let factor: Int64 = shouldReverse ? -1 : 1
 
-        ScrollSettings(reverseMouse: mouse, reverseTrackpad: trackpad).apply(to: event)
+        ScrollSettings(reverseMouse: isEnabled).apply(to: event)
 
         #expect(event.getIntegerValueField(.scrollWheelEventDeltaAxis1) == verticalLines * factor)
         #expect(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == verticalPoints * factor)
@@ -30,4 +31,13 @@ func reversesOnlyTheEnabledScrollType(mouse: Bool, trackpad: Bool) throws {
         #expect(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == horizontalPoints)
         #expect(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2) == horizontalPrecise)
     }
+}
+
+@Test
+func preservesNonScrollEvents() throws {
+    let event = try #require(CGEvent(source: nil))
+    event.type = .mouseMoved
+    let before = try #require(event.data) as Data
+    ScrollSettings().apply(to: event)
+    #expect(event.data as Data? == before)
 }

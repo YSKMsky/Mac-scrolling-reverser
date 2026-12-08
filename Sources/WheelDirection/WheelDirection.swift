@@ -1,5 +1,7 @@
 import AppKit
 @preconcurrency import ApplicationServices
+import OSLog
+import ServiceManagement
 
 @main
 struct WheelDirection {
@@ -15,10 +17,12 @@ struct WheelDirection {
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
+    private let loginService = SMAppService.mainApp
+    private let logger = Logger(subsystem: "local.wheeldirection.app", category: "lifecycle")
     private var settings = ScrollSettings()
     private var eventTap: CFMachPort?
     private var eventSource: CFRunLoopSource?
-    private var permissionTimer: Timer?
+    private var tapRetryTimer: Timer?
 
     private lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let statusLabel = NSMenuItem()
@@ -28,15 +32,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         keyEquivalent: ""
     )
     private let mouseItem = NSMenuItem(title: "反轉滑鼠滾輪", action: #selector(toggleMouse), keyEquivalent: "")
-    private let trackpadItem = NSMenuItem(title: "反轉觸控板", action: #selector(toggleTrackpad), keyEquivalent: "")
+    private let loginItem = NSMenuItem(title: "登入時啟動", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        defaults.register(defaults: [
-            "reverseMouse": settings.reverseMouse,
-            "reverseTrackpad": settings.reverseTrackpad
-        ])
+        defaults.register(defaults: ["reverseMouse": settings.reverseMouse])
         settings.reverseMouse = defaults.bool(forKey: "reverseMouse")
-        settings.reverseTrackpad = defaults.bool(forKey: "reverseTrackpad")
 
         let menu = NSMenu()
         menu.delegate = self
@@ -44,44 +44,80 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         statusLabel.isEnabled = false
         let quitItem = NSMenuItem(title: "結束 Wheel Direction", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quitItem.target = NSApp
-        for item in [setupItem, mouseItem, trackpadItem] {
+        for item in [setupItem, mouseItem, loginItem] {
             item.target = self
         }
-        for item in [statusLabel, setupItem, .separator(), mouseItem, trackpadItem, .separator(), quitItem] {
+        for item in [statusLabel, setupItem, .separator(), mouseItem, loginItem, .separator(), quitItem] {
             menu.addItem(item)
         }
 
         statusItem.menu = menu
         statusItem.button?.image = NSImage(systemSymbolName: "arrow.up.arrow.down", accessibilityDescription: "Wheel Direction")
         statusItem.button?.toolTip = "Wheel Direction"
-        updateCheckmarks()
+        mouseItem.state = settings.reverseMouse ? .on : .off
         refreshTap()
+        configureLoginItem()
+        updateLoginItem()
     }
 
     func menuWillOpen(_ menu: NSMenu) {
         refreshTap()
+        updateLoginItem()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        permissionTimer?.invalidate()
+        tapRetryTimer?.invalidate()
         stopTap()
     }
 
     @objc private func toggleMouse() {
         settings.reverseMouse.toggle()
         defaults.set(settings.reverseMouse, forKey: "reverseMouse")
-        updateCheckmarks()
-    }
-
-    @objc private func toggleTrackpad() {
-        settings.reverseTrackpad.toggle()
-        defaults.set(settings.reverseTrackpad, forKey: "reverseTrackpad")
-        updateCheckmarks()
-    }
-
-    private func updateCheckmarks() {
         mouseItem.state = settings.reverseMouse ? .on : .off
-        trackpadItem.state = settings.reverseTrackpad ? .on : .off
+        refreshTap()
+    }
+
+    private func configureLoginItem() {
+        guard !defaults.bool(forKey: "didConfigureLoginItem") else { return }
+        do {
+            switch loginService.status {
+            case .enabled, .requiresApproval:
+                break
+            default:
+                try loginService.register()
+            }
+            defaults.set(true, forKey: "didConfigureLoginItem")
+        } catch {
+            logger.error("Could not register login item: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        do {
+            switch loginService.status {
+            case .enabled:
+                try loginService.unregister()
+            case .requiresApproval:
+                SMAppService.openSystemSettingsLoginItems()
+            default:
+                try loginService.register()
+                if loginService.status == .requiresApproval {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "無法變更登入時啟動"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+        updateLoginItem()
+    }
+
+    private func updateLoginItem() {
+        let status = loginService.status
+        loginItem.state = status == .enabled ? .on : .off
+        loginItem.title = status == .requiresApproval ? "允許登入時啟動…" : "登入時啟動"
     }
 
     @objc private func setUp() {
@@ -96,25 +132,34 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             NSWorkspace.shared.open(url)
         }
 
-        guard permissionTimer == nil else { return }
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshTap() }
-        }
+        refreshTap()
     }
 
     private func refreshTap() {
         let isTrusted = AXIsProcessTrusted()
-        if isTrusted {
-            permissionTimer?.invalidate()
-            permissionTimer = nil
+        if settings.reverseMouse && isTrusted {
             startTap()
         } else {
             stopTap()
         }
 
-        setupItem.isHidden = eventTap != nil
+        let needsRetry = settings.reverseMouse && eventTap == nil
+        if needsRetry && tapRetryTimer == nil {
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshTap() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            tapRetryTimer = timer
+        } else if !needsRetry {
+            tapRetryTimer?.invalidate()
+            tapRetryTimer = nil
+        }
+
+        setupItem.isHidden = !needsRetry
         setupItem.title = isTrusted ? "重試啟用" : "授予輔助使用權限…"
-        if eventTap != nil {
+        if !settings.reverseMouse {
+            statusLabel.title = "已暫停"
+        } else if eventTap != nil {
             statusLabel.title = "已啟用"
         } else {
             statusLabel.title = isTrusted ? "無法啟用滾動控制" : "需要輔助使用權限"
@@ -126,7 +171,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             if !CGEvent.tapIsEnabled(tap: eventTap) {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
-            return
+            if CGEvent.tapIsEnabled(tap: eventTap) { return }
         }
 
         stopTap()
@@ -159,6 +204,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         eventSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        guard CGEvent.tapIsEnabled(tap: tap) else {
+            stopTap()
+            return
+        }
+        logger.notice("Mouse scroll reversal is active")
     }
 
     private func stopTap() {
