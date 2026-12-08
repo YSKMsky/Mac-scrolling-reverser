@@ -8,6 +8,8 @@
 2. 解壓縮，把 `Wheel Direction.app` 拖到「應用程式」並開啟。支援 macOS 13 以上的 Apple Silicon 和 Intel Mac。
 3. 點選單列的 ↑↓ →「授予輔助使用權限…」，在「系統設定 → 隱私權與安全性」找到「輔助使用」或「Device Control and Data Access」，再開啟 Wheel Direction。若更新後 macOS 要求重新授權或重新開啟 App，依提示操作。
 
+更新後，若系統設定的權限開關已打開，↑↓ 選單仍顯示「需要輔助使用權限」，請在權限清單中移除舊的 Wheel Direction 項目，再按「＋」從「應用程式」重新加入目前安裝的版本。
+
 下載版使用 ad hoc 簽章。若 macOS 阻擋首次開啟，確認檔案來自上方的 GitHub 專案後，可到「系統設定 → 隱私權與安全性」按「強制打開」。[Apple 的開啟方式](https://support.apple.com/zh-tw/102445)
 
 ## 使用
